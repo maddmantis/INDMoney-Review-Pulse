@@ -1,0 +1,1128 @@
+{
+  "name": "INDMoney Review Pulse",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "INDMoney Weekly Review Pulse",
+        "formDescription": "Upload the reviews CSV to generate this week's pulse and fee explainer.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Reviews CSV",
+              "fieldType": "file",
+              "multipleFiles": false,
+              "acceptFileTypes": ".csv",
+              "requiredField": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "2f9d34a6-e218-466d-b190-61d075b1f306",
+      "name": "On form submission",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.7,
+      "position": [
+        0,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "binaryPropertyName": "Reviews_CSV",
+        "options": {
+          "headerRow": true
+        }
+      },
+      "id": "39228051-5876-403f-b2be-7cadf60a77bb",
+      "name": "Extract from File",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.2,
+      "position": [
+        224,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const all = $input.all().map(i => i.json);\n\n// Number every review once (1 to 951); all later steps refer to reviews by this number\nconst reviews = all.map((r, i) => ({\n  n: i + 1,\n  date: r.date,\n  rating: Number(r.rating),\n  text: String(r.text || '').trim(),\n  words: Number(r.words),\n}));\n\n// Keyword list: only a cross-check (the AI is the main fee detector).\n// Whole words only, so \"recharge\" is not counted as a charge.\nconst feeWords = /\\bcharges?\\b|\\bcharged\\b|\\bfees?\\b|brokerage|brokrage|commission|hidden cost|conversion|convert|deduct|paisa|kata/i;\nconst keywordFee = reviews.filter(r => feeWords.test(r.text)).map(r => r.n);\n\n// Rating breakdown and reviews per week (week starting Monday)\nconst ratings = {};\nconst perWeek = {};\nfor (const r of reviews) {\n  ratings[r.rating] = (ratings[r.rating] || 0) + 1;\n  const d = new Date(r.date);\n  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));\n  const wk = d.toISOString().slice(0, 10);\n  perWeek[wk] = (perWeek[wk] || 0) + 1;\n}\n\nconst line = r => `${r.n}. [${r.date}, ${r.rating}★] ${r.text}`;\nconst dates = reviews.map(r => r.date).sort();\n\nreturn [{\n  json: {\n    total_reviews: reviews.length,\n    short_reviews: reviews.filter(r => r.words < 3).length,\n    keyword_fee_count: keywordFee.length,\n    keyword_fee_numbers: keywordFee,\n    date_from: dates[0],\n    date_to: dates[dates.length - 1],\n    ratings,\n    reviews_per_week: perWeek,\n    review_list: reviews.map(line).join('\\n'),\n    reviews,\n  }\n}];"
+      },
+      "id": "a7a75e97-9dc2-400c-9be3-3a47d6ef5192",
+      "name": "Code: Prepare",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are a product analyst at INDmoney. Below are {{ $json.total_reviews }} Google Play reviews of the INDmoney app, posted between {{ $json.date_from }} and {{ $json.date_to }}. Each line is: number. [date, rating] text. Some reviews are very short.\n\nDo four things:\n\n1. Define AT MOST 5 themes that together cover the main topics users raise (for example app bugs, withdrawals, charges, customer support, missing features). Give each theme an id (1-5), a short name (max 5 words) and a one-sentence definition. Theme 0 is reserved for \"General praise / too short / no specific topic\"; do not list it.\n\n2. Assign EVERY review number (1 to {{ $json.total_reviews }}) to exactly one theme id (0-5). Short generic reviews such as \"nice app\" go to theme 0. Write the assignments as one string of number:theme pairs separated by commas, for example \"1:3,2:1,3:0\".\n\n3. For each theme 1-5, pick 2 review numbers that are clear, specific examples a product manager would want to read. Prefer specific complaints or requests over generic praise. Avoid near-identical, templated-sounding reviews. Give these as a list of objects like {\"theme\": 1, \"reviews\": [12, 40]}.\n\n4. Find every review that talks about a fee, charge, brokerage, commission, currency conversion cost, withdrawal cost or money being deducted, even if it never uses the word \"fee\" (for example \"they cut 500 rupees from my account\"), and even if it is misspelled or in Hinglish. For each one give:\n   - \"n\": the review number\n   - \"type\": \"complaint\" (unhappy about a charge), \"confusion\" (does not understand a charge or asks about it), \"praise\" (happy about low or no charges) or \"neutral\"\n   - \"fee\": a short name for the charge, such as \"brokerage\", \"US stocks currency conversion\", \"withdrawal charge\" or \"hidden charges (unspecified)\"\n\nReviews:\n{{ $json.review_list }}\n\nREMINDER: Return ONLY the JSON object. Do NOT copy, repeat or quote any review text. \"assignments\" must be ONE short string of number:theme pairs separated by commas, exactly like \"1:3,2:1,3:0\", covering all reviews 1 to {{ $json.total_reviews }}.",
+        "hasOutputParser": true,
+        "needsFallback": true,
+        "batching": {}
+      },
+      "id": "6eecbdc3-bf3c-4b85-ada6-b2e9dea939f8",
+      "name": "AI: Themes",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [
+        736,
+        176
+      ],
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.8-flash",
+        "options": {
+          "maxOutputTokens": 16000,
+          "temperature": 0.2
+        }
+      },
+      "id": "783160af-ab0f-43a1-a755-e3c05ccaafc3",
+      "name": "Google Gemini Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        688,
+        416
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.5-flash",
+        "options": {
+          "maxOutputTokens": 16000,
+          "temperature": 0.2
+        }
+      },
+      "id": "d2f1a386-1e04-49cb-9c39-57b3a826ec72",
+      "name": "Google Gemini Chat Model1",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        816,
+        416
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsonSchemaExample": "{\n  \"themes\": [\n    { \"id\": 1, \"name\": \"App bugs and crashes\", \"definition\": \"Reports of crashes, freezes and errors.\" }\n  ],\n  \"assignments\": \"1:3,2:1,3:0\",\n  \"quote_candidates\": [\n    { \"theme\": 1, \"reviews\": [12, 40] }\n  ],\n  \"fee_mentions\": [\n    { \"n\": 5, \"type\": \"complaint\", \"fee\": \"brokerage\" }\n  ]\n}"
+      },
+      "id": "389e939f-8084-4d77-a51f-3fc434d34d91",
+      "name": "Structured Output Parser",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        944,
+        416
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Inputs: the AI's answer (structured by the output parser) and the prepared data\nconst prep = $('Code: Prepare').first().json;\nconst out = $input.first().json;\nlet ai = out.output;\nif (!ai) {\n  const raw = String(out.text || '').replace(/```json|```/g, '').trim();\n  ai = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1));\n}\n\nconst reviews = prep.reviews;                          // [{n, date, rating, text}]\nconst byN = {};\nreviews.forEach(r => { byN[r.n] = r; });\nconst pct = x => Math.round(x * 1000) / 10;\nconst words = s => String(s || '').split(/\\s+/).filter(Boolean);\nconst shortText = r => `[${r.rating}★] ${words(r.text).slice(0, 40).join(' ')}`;\nconst byDetail = (a, b) => (a.rating - b.rating) || (words(b.text).length - words(a.text).length);\n\n// 1. Labels (\"1:3,2:1,...\") and coverage\nconst label = {};\nfor (const pair of String(ai.assignments).split(',')) {\n  const [n, t] = pair.split(':').map(s => parseInt(s.trim(), 10));\n  if (byN[n] && t >= 0 && t <= 5) label[n] = t;\n}\nconst labelledReviews = reviews.filter(r => r.n in label);\nconst labelled = labelledReviews.length;\nconst missing = reviews.filter(r => !(r.n in label)).map(r => r.n);\nconst generalCount = labelledReviews.filter(r => label[r.n] === 0).length;\nconst specificTotal = labelled - generalCount;\n\n// 2. Recent (last 14 days) vs earlier, for the trend\nconst recentFrom = new Date(prep.date_to);\nrecentFrom.setDate(recentFrom.getDate() - 13);\nconst isRecent = r => new Date(r.date) >= recentFrom;\nconst specific = labelledReviews.filter(r => label[r.n] !== 0);\nconst recentTotal = specific.filter(isRecent).length;\nconst earlierTotal = specific.length - recentTotal;\n\n// 3. Count each theme exactly; code picks the top 3\nconst themes = (ai.themes || []).map(t => {\n  const members = specific.filter(r => label[r.n] === t.id);\n  const recent = members.filter(isRecent).length;\n  const avg = members.length\n    ? Math.round(members.reduce((s, r) => s + r.rating, 0) / members.length * 10) / 10\n    : null;\n  return {\n    id: t.id,\n    name: t.name,\n    definition: t.definition,\n    count: members.length,\n    share_of_all_pct: pct(members.length / labelled),\n    share_of_specific_pct: specificTotal ? pct(members.length / specificTotal) : null,\n    recent_count: recent,\n    earlier_count: members.length - recent,\n    recent_share_pct: recentTotal ? pct(recent / recentTotal) : null,\n    earlier_share_pct: earlierTotal ? pct((members.length - recent) / earlierTotal) : null,\n    avg_rating: avg,\n  };\n}).sort((a, b) => b.count - a.count);\n\n// 3b. Example reviews per top theme, for the pulse writer\nconst top3 = themes.slice(0, 3).map(t => ({\n  ...t,\n  examples: specific.filter(r => label[r.n] === t.id).sort(byDetail).slice(0, 8).map(shortText),\n}));\n\n// 3c. Biggest change between the two periods, with the RECENT reviews behind it\nconst movers = themes\n  .filter(t => t.recent_share_pct !== null && t.earlier_share_pct !== null)\n  .map(t => ({\n    id: t.id,\n    name: t.name,\n    definition: t.definition,\n    change: Math.round((t.recent_share_pct - t.earlier_share_pct) * 10) / 10,\n    earlier_share_pct: t.earlier_share_pct,\n    recent_share_pct: t.recent_share_pct,\n    recent_count: t.recent_count,\n  }))\n  .sort((a, b) => Math.abs(b.change) - Math.abs(a.change));\nconst biggestMover = movers[0]\n  ? {\n      ...movers[0],\n      recent_examples: specific\n        .filter(r => isRecent(r) && label[r.n] === movers[0].id)\n        .sort(byDetail)\n        .slice(0, 8)\n        .map(shortText),\n    }\n  : null;\n\n// 4. One real quote per top theme: AI picked numbers, code copies the exact text\nconst quotes = top3.map(t => {\n  const entry = (ai.quote_candidates || []).find(q => Number(q.theme) === t.id);\n  const picks = entry ? entry.reviews : [];\n  const n = picks.find(p => byN[p] && label[p] === t.id) ?? picks.find(p => byN[p]);\n  const r = byN[n];\n  return r\n    ? { theme: t.name, n: r.n, date: r.date, rating: r.rating, text: r.text }\n    : { theme: t.name, text: null };\n});\n\n// 5. Fee mentions by type and by charge\nconst types = ['complaint', 'confusion', 'praise', 'neutral'];\nconst fees = (ai.fee_mentions || [])\n  .filter(f => byN[f.n])\n  .map(f => ({\n    n: f.n,\n    type: types.includes(f.type) ? f.type : 'neutral',\n    fee: String(f.fee || 'unspecified').toLowerCase().trim(),\n  }));\nconst feeByType = {};\ntypes.forEach(t => { feeByType[t] = fees.filter(f => f.type === t).length; });\nconst problems = fees.filter(f => f.type === 'complaint' || f.type === 'confusion');\nconst byFee = {};\nproblems.forEach(f => { byFee[f.fee] = (byFee[f.fee] || 0) + 1; });\nconst feeRanking = Object.entries(byFee)\n  .sort((a, b) => b[1] - a[1])\n  .map(([fee, count]) => ({ fee, count }));\n\n// 6. Cross-check: keyword hits the AI did not tag\nconst aiFeeNs = new Set(fees.map(f => f.n));\nconst keywordOnly = prep.keyword_fee_numbers\n  .filter(n => !aiFeeNs.has(n))\n  .map(n => `${n}. ${byN[n].text}`);\n\nconst problemText = problems.map(f => {\n  const r = byN[f.n];\n  return `${r.n}. [${r.date}, ${r.rating}★] (${f.type}; ${f.fee}) ${r.text}`;\n}).join('\\n');\n\nreturn [{\n  json: {\n    total_reviews: reviews.length,\n    labelled,\n    coverage_pct: pct(labelled / reviews.length),\n    missing_count: missing.length,\n    missing_sample: missing.slice(0, 20),\n    general_count: generalCount,\n    recent_window: `${recentFrom.toISOString().slice(0, 10)} to ${prep.date_to}`,\n    recent_total: recentTotal,\n    earlier_total: earlierTotal,\n    themes,\n    top_themes: top3.map(t => t.name),\n    top3,\n    biggest_mover: biggestMover,\n    quotes,\n    quotes_ok: quotes.every(q => q.text),\n    fee_mentions_total: fees.length,\n    fee_by_type: feeByType,\n    fee_problem_count: problems.length,\n    fee_problem_ranking: feeRanking,\n    fee_issue_possible: problems.length >= 5,\n    fee_problem_reviews_text: problemText,\n    keyword_only_count: keywordOnly.length,\n    keyword_only_reviews: keywordOnly,\n    date_from: prep.date_from,\n    date_to: prep.date_to,\n  }\n}];"
+      },
+      "id": "166b6605-a8df-4406-8ffb-24db55af12be",
+      "name": "Code: Check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1136,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are a product analyst at INDmoney. Out of {{ $json.total_reviews }} Google Play reviews ({{ $json.date_from }} to {{ $json.date_to }}), the {{ $json.fee_problem_count }} reviews below complain about a fee or charge, or show confusion about one. Each line is: number. [date, rating] (type; charge as first labelled) text.\n\nYour job:\n1. Group these reviews by the underlying charge. Treat different wordings of the same charge as one group (for example \"brokerage\", \"F&O brokerage\" and \"brokerage charges\"). Reviews that only say \"hidden charges\" may belong to a specific group if the text makes clear which charges they mean.\n2. Pick the ONE charge that users most often complain about or misunderstand. Count a review as \"confusion\" if it shows the user does not understand what they are charged or why: for example charges they call hidden, charges shown under names they do not recognise, different users paying different rates, or asking whether something is free. Prefer the group with the most reviews; if two groups are close, prefer the one with more confusion.\n3. Describe the confusion in 1-2 plain sentences, in the users' own terms. Do not judge whether the charge is fair, and do not give advice.\n4. List the review numbers that support this choice.\n5. List 2-4 specific questions these users are effectively asking (for example \"Why do different users pay different brokerage per F&O order?\"). These will be answered later from official sources.\n6. List the other charge groups with their review numbers.\n\nIf fewer than 5 reviews are about any single charge group, set \"fee_name\" to \"none\" and explain why in \"confusion_summary\".\n\nReviews:\n{{ $json.fee_problem_reviews_text }}\n\nREMINDER: Return ONLY the JSON object. Refer to reviews by number only; do not copy review text. If no group has at least 5 reviews, set fee_name to \"none\".",
+        "hasOutputParser": true,
+        "needsFallback": true,
+        "batching": {}
+      },
+      "id": "0bcbd8f3-b9e5-4833-b530-c6008a155ef7",
+      "name": "AI: Fee Issue",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [
+        1424,
+        176
+      ],
+      "retryOnFail": true,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.5-flash-lite",
+        "options": {
+          "maxOutputTokens": 2000,
+          "temperature": 0.2
+        }
+      },
+      "id": "54680088-bb05-48a6-8663-964789d83c9b",
+      "name": "Google Gemini Chat Model2",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        1376,
+        416
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.1-flash-lite",
+        "options": {
+          "maxOutputTokens": 2000,
+          "temperature": 0.2
+        }
+      },
+      "id": "f2b7303d-ba25-4b12-8fc0-7ece64785b82",
+      "name": "Google Gemini Chat Model3",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        1504,
+        416
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsonSchemaExample": "{\n  \"fee_name\": \"Brokerage and other per-order charges\",\n  \"confusion_summary\": \"Users see more deducted per order than the advertised brokerage and cannot tell what the extra charges are or why other users pay different rates.\",\n  \"supporting_reviews\": [497, 576, 700, 781],\n  \"user_questions\": [\n    \"What charges apply to each order besides brokerage?\",\n    \"Why do different users pay different brokerage per F&O order?\"\n  ],\n  \"other_fee_issues\": [\n    { \"fee\": \"US stocks currency conversion and withdrawal\", \"reviews\": [205, 401] }\n  ]\n}"
+      },
+      "id": "24715047-de7d-4d05-af4e-49dba86fe7a1",
+      "name": "Structured Output Parser1",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        1632,
+        416
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are writing INDmoney's internal weekly product pulse for the product team. Use ONLY the data below. Numbers are inserted later by code, so do NOT write any numbers or percentages. Keep strictly to the word limits; shorter is better.\n\nTop 3 themes, each with its definition and example reviews (lowest ratings first):\n{{ JSON.stringify($('Code: Check').first().json.top3.map(t => ({ theme: t.name, definition: t.definition, examples: t.examples }))) }}\n\nBiggest change in the last 2 weeks (calculated by code): the theme \"{{ $('Code: Check').first().json.biggest_mover.name }}\" {{ $('Code: Check').first().json.biggest_mover.change > 0 ? 'rose' : 'fell' }} as a share of reviews. Recent reviews in that theme:\n{{ JSON.stringify($('Code: Check').first().json.biggest_mover.recent_examples) }}\n\nFee confusion identified: {{ $json.output.fee_name }}. {{ $json.output.confusion_summary }}\n\nWrite:\n1. theme_summaries: for EACH of the 3 top themes, one sentence of at most 10 words naming the main specific problems in its example reviews. Use the exact theme name in \"theme\".\n2. key_observation: one sentence of at most 15 words saying what the recent reviews in the biggest-change theme mostly complain about. Describe what the reviews say; do not speculate about causes. No numbers.\n3. fee_line: at most 15 words on what users say about the fee, written as their perception (\"Users say...\"). No numbers.\n4. actions: exactly 3 action ideas for the product team, each at most 10 words, each addressing a specific problem from the examples or the fee confusion.\n\nNeutral, factual tone. No marketing language. No investment advice.\n\nREMINDER: Return ONLY the JSON object. Use the theme names exactly as given. Do not include any numbers or percentages. Stay within each word limit and give exactly 3 actions.",
+        "hasOutputParser": true,
+        "needsFallback": true,
+        "batching": {}
+      },
+      "id": "23adf589-44bf-49c8-9157-b9d3aa834703",
+      "name": "AI: Weekly Pulse",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [
+        1888,
+        176
+      ],
+      "retryOnFail": true,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.5-flash-lite",
+        "options": {
+          "maxOutputTokens": 1500,
+          "temperature": 0.2
+        }
+      },
+      "id": "5901fdda-e938-4a38-85c4-78ffc040b72e",
+      "name": "Google Gemini Chat Model4",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        1840,
+        416
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.1-flash-lite",
+        "options": {
+          "maxOutputTokens": 1500,
+          "temperature": 0.2
+        }
+      },
+      "id": "18012cc6-90b6-4cf3-9529-40bff36138e8",
+      "name": "Google Gemini Chat Model5",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        1968,
+        416
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsonSchemaExample": "{\n  \"theme_summaries\": [\n    { \"theme\": \"App Stability & Technical Glitches\", \"summary\": \"Users report crashes, errors and slow syncing during market hours.\" }\n  ],\n  \"key_observation\": \"Customer support complaints rose fastest in the last two weeks while app-stability complaints fell.\",\n  \"fee_line\": \"Users don't understand why brokerage differs between users or what extra per-order charges are.\",\n  \"actions\": [\n    \"Show a per-order charge breakdown before users confirm a trade.\",\n    \"Second action idea.\",\n    \"Third action idea.\"\n  ]\n}"
+      },
+      "id": "87780824-8a93-4746-ac7c-3301096019d0",
+      "name": "Structured Output Parser2",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        2096,
+        416
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const chk = $('Code: Check').first().json;\nconst fee = $('AI: Fee Issue').first().json.output;\nconst ai = $input.first().json.output;\nif (!ai) throw new Error('AI: Weekly Pulse returned no \"output\". Check its Structured Output Parser is connected.');\n\nconst clean = s => String(s ?? '').replace(/[\\u200B-\\u200D\\uFEFF]/g, '').replace(/\\s+/g, ' ').trim();\nconst countWords = s => clean(s).split(' ').filter(w => /[\\p{L}\\p{N}]/u.test(w)).length;\nconst excerpt = (text, max) => {\n  const w = clean(text).split(' ');\n  return w.length <= max ? w.join(' ') : w.slice(0, max).join(' ') + ' …';\n};\nconst fmtDate = d => new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });\nconst summaryFor = name => clean(((ai.theme_summaries || []).find(\n  s => clean(s.theme).toLowerCase() === clean(name).toLowerCase()) || {}).summary);\n\nconst top3 = chk.top3 || [];\nconst m = chk.biggest_mover || {};\nconst specific = chk.labelled - chk.general_count;\n\n// One quote per top theme (falls back to the first 3 quotes)\nconst quoteFor = t => (chk.quotes || []).find(q =>\n  q.theme === t.name || q.theme === t.id || q.theme_id === t.id || q.theme_name === t.name);\nlet picked = top3.map(quoteFor).filter(Boolean);\nif (picked.length < 3) picked = (chk.quotes || []).slice(0, 3);\n\nconst build = qmax => {\n  const recentNote = `${m.recent_count} of ${chk.recent_total} in the last 2 weeks${chk.recent_total < 100 ? '; small sample' : ''}`;\n  return [\n    `Weekly Product Pulse: INDmoney app reviews, ${fmtDate(chk.date_from)} to ${fmtDate(chk.date_to)}`,\n    `${chk.total_reviews} Google Play reviews; ${specific} raise a specific topic. Trend: earlier weeks → last 2 weeks.`,\n    '',\n    'Top themes',\n    ...top3.map((t, i) => `${i + 1}. ${t.name}: ${t.count} reviews (${t.share_of_specific_pct}%), avg ${t.avg_rating}★, trend ${t.earlier_share_pct}% → ${t.recent_share_pct}%. ${summaryFor(t.name)}`),\n    '',\n    'What users say',\n    ...picked.map(q => `- \"${excerpt(q.text, qmax)}\" (${q.rating}★)`),\n    '',\n    `Key observation: ${m.name}: ${m.earlier_share_pct}% → ${m.recent_share_pct}% of specific reviews (${recentNote}). ${clean(ai.key_observation)}`,\n    '',\n    `Fee confusion: ${clean(fee.fee_name)} (${(fee.supporting_reviews || []).length} reviews). ${clean(ai.fee_line)}`,\n    '',\n    'Action ideas',\n    ...(ai.actions || []).map((a, i) => `${i + 1}. ${clean(a)}`),\n  ].join('\\n');\n};\n\n// Try 15-word quotes first; shorten to 12 if the pulse is over 250 words\nlet quoteMax = 15;\nlet pulse = build(quoteMax);\nlet wordCount = countWords(pulse);\nif (wordCount > 250) {\n  quoteMax = 12;\n  pulse = build(quoteMax);\n  wordCount = countWords(pulse);\n}\n\nreturn [{\n  json: {\n    weekly_pulse: pulse,\n    word_count: wordCount,\n    pulse_ok: wordCount <= 250 && (ai.actions || []).length === 3,\n    quote_words_used: quoteMax,\n    ai_field_words: {\n      theme_summaries: (ai.theme_summaries || []).map(s => countWords(s.summary)),\n      key_observation: countWords(ai.key_observation),\n      fee_line: countWords(ai.fee_line),\n      actions: (ai.actions || []).map(countWords),\n    },\n    top_themes: chk.top_themes,\n    date_from: chk.date_from,\n    date_to: chk.date_to,\n  }\n}];"
+      },
+      "id": "18e67fb8-5224-42a1-98a7-39e5db43675c",
+      "name": "Code: Build Pulse",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2288,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are writing a short, neutral explainer that INDmoney's support team can reuse when users are confused about a fee.\n\nFee users are confused about: {{ $('AI: Fee Issue').first().json.output.fee_name }}\nWhat users say: {{ $('AI: Fee Issue').first().json.output.confusion_summary }}\nQuestions users are effectively asking: {{ JSON.stringify($('AI: Fee Issue').first().json.output.user_questions) }}\n\nOfficial facts. These are the ONLY information you may use:\n\nSOURCE 1: {{ $json.source_1_title }}\n{{ $json.source_1_facts }}\n\nSOURCE 2: {{ $json.source_2_title }}\n{{ $json.source_2_facts }}\n\nWrite at most 6 bullet points that help a user understand this fee, answering their questions where the facts allow.\nRules:\n- Every bullet must be fully supported by the facts above. In \"sources\", list which source(s) it uses: [1], [2] or [1, 2]. Do not write source names inside the text.\n- Copy every number exactly as written in the facts.\n- If a question cannot be answered from the facts, leave it out. Never guess.\n- Do not mention any charge that is not in the facts.\n- Plain, neutral language, each bullet at most 30 words. No advice, no recommendations, no opinions on whether charges are fair, no comparisons with other brokers.\n- For offers, state the eligibility dates exactly; do not say whether the offer is currently active.\n- One sentence per bullet.\n\nREMINDER: Return ONLY the JSON object. Use only the facts above and copy numbers exactly.",
+        "hasOutputParser": true,
+        "needsFallback": true,
+        "batching": {}
+      },
+      "id": "51e03e5c-5d7a-4685-aacf-193cadcf5942",
+      "name": "AI: Fee Explainer",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [
+        2800,
+        176
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.5-flash-lite",
+        "options": {
+          "maxOutputTokens": 1500,
+          "temperature": 0.2
+        }
+      },
+      "id": "7e0afcd8-0252-4aad-906f-f5a451d66fb2",
+      "name": "Google Gemini Chat Model6",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        2752,
+        416
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.1-flash-lite",
+        "options": {
+          "maxOutputTokens": 1500,
+          "temperature": 0.2
+        }
+      },
+      "id": "2362672b-c13f-486e-87c3-85b7d98f0452",
+      "name": "Google Gemini Chat Model7",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        2880,
+        416
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const facts = $('Fee Facts').first().json;\nconst fee = $('AI: Fee Issue').first().json.output;\nif (!fee) throw new Error('AI: Fee Issue has no output. Run AI: Fee Issue and check its Structured Output Parser is connected.');\nconst ai = $input.first().json.output;\nif (!ai) throw new Error('AI: Fee Explainer returned plain text. Turn on Require Specific Output Format and connect its Structured Output Parser.');\n\nconst clean = s => String(s || '').replace(/[\\u200B-\\u200D\\uFEFF]/g, '').replace(/\\s+/g, ' ').trim();\nconst countWords = s => clean(s).split(' ').filter(w => /[\\p{L}\\p{N}]/u.test(w)).length;\nconst numbersIn = s => (clean(s).match(/\\d+(?:[.,]\\d+)*/g) || []).map(x => x.replace(/,/g, ''));\nconst factText = {\n  1: clean(facts.source_1_facts).replace(/,/g, ''),\n  2: clean(facts.source_2_facts).replace(/,/g, ''),\n};\nconst adviceWords = /\\b(should|recommend|recommended|advise|advisable|better|best|cheaper|worth it|we suggest|you must)\\b/i;\n// Whole-number match: \"2\" must appear as its own number, not inside \"2025\"\nconst hasNumber = (text, n) => new RegExp('(?<![\\\\d.])' + n.replace(/\\./g, '\\\\.') + '(?!\\\\d|\\\\.\\\\d)').test(text || '');\n\n// Accept \"sources\": [1, 2] or \"source\": 1\nfunction toSources(b) {\n  let raw = [];\n  if (Array.isArray(b.sources)) raw = b.sources;\n  else if (b.source !== undefined) raw = [b.source];\n  return [...new Set(raw.map(Number))].sort();\n}\n\nconst bullets = (ai.bullets || []).slice(0, 6).map(b => ({ text: clean(b.text), sources: toSources(b) }));\n\n// Problems = must fix. Notes = worth a look, do not block.\nconst problems = [];\nconst notes = [];\nif (bullets.length === 0) problems.push('No bullets were written.');\n\nbullets.forEach((b, i) => {\n  const label = 'Bullet ' + (i + 1);\n  if (b.sources.length === 0 || b.sources.some(s => s !== 1 && s !== 2)) {\n    problems.push(label + ': missing or invalid sources.');\n  }\n  numbersIn(b.text).forEach(n => {\n    const found = b.sources.some(s => hasNumber(factText[s], n));\n    if (!found) problems.push(label + ': number \"' + n + '\" is not in its cited source(s).');\n  });\n  if (adviceWords.test(b.text)) problems.push(label + ': advice-like wording.');\n  const w = countWords(b.text);\n  if (w > 30) notes.push(label + ': ' + w + ' words (limit 30).');\n});\n\nconst allSources = new Set(bullets.flatMap(b => b.sources));\nif (allSources.size < 2) notes.push('Only one source is used.');\n\nconst checked = new Date(facts.checked_on).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });\nconst tag = b => '[' + b.sources.join(', ') + ']';\n\nconst explainer = [\n  'Fee explainer: ' + clean(fee.fee_name),\n  '',\n  ...bullets.map(b => '• ' + b.text + ' ' + tag(b)),\n  '',\n  'Sources:',\n  '[1] ' + facts.source_1_title + ': ' + facts.source_1_url,\n  '[2] ' + facts.source_2_title + ': ' + facts.source_2_url,\n  '',\n  'Last checked: ' + checked,\n].join('\\n');\n\nreturn [{\n  json: {\n    fee_explainer: explainer,\n    identified_fee_issue: clean(fee.fee_name),\n    explanation_bullets: bullets.map(b => b.text + ' ' + tag(b)),\n    source_links: [facts.source_1_url, facts.source_2_url],\n    bullet_count: bullets.length,\n    explainer_ok: problems.length === 0,\n    explainer_problems: problems,\n    explainer_notes: notes,\n    last_checked: facts.checked_on,\n  }\n}];"
+      },
+      "id": "33f1e16f-50fa-49d2-85c4-e4969f9f1aef",
+      "name": "Code: Build Explainer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3200,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Official sources for the fee explainer. Only these facts may be used.\n// COVERS: which fee these facts explain. If this period's fee issue is different, stop.\nconst COVERS = ['brokerage'];\nconst fee = $('AI: Fee Issue').first().json.output;\nconst feeName = String(fee.fee_name || '').toLowerCase();\nif (!COVERS.some(k => feeName.includes(k))) {\n  throw new Error(\n    `Fee Facts only cover: ${COVERS.join(', ')}. This period's fee issue is \"${fee.fee_name}\". ` +\n    `Add official sources for that fee in the Fee Facts node before running the explainer.`\n  );\n}\n\n// Update checked_on whenever you re-check both pages.\nreturn [{\n  json: {\n    checked_on: '2026-12-09',\n    covers: COVERS,\n\n    source_1_title: 'INDmoney: Indian Stocks pricing',\n    source_1_url: 'https://www.indmoney.com/pricing?type=indian-stocks',\n    source_1_facts: [\n      'Brokerage is charged per executed order.',\n      'Equity delivery and intraday brokerage: 0.1% of order value or ₹20, whichever is lower, with a minimum of ₹2 per executed order.',\n      'Futures and options (F&O) brokerage: ₹20 per executed order.',\n      'Statutory and regulatory charges are listed separately from brokerage: securities transaction tax (STT), exchange transaction charges, SEBI charges, IPFT charges, stamp duty (buy side only) and GST.',\n      'GST is 18% on brokerage, DP charges, exchange transaction charges, SEBI charges and auto square-off charges.',\n      'STT: 0.10% on equity delivery buy and sell; 0.025% on intraday sell; 0.05% on futures sell; 0.15% on options sell (on premium).',\n      'DP charge when selling shares from demat: ₹18.5 plus GST per ISIN per day.',\n      'Other listed charges include auto square-off at ₹50 per position and call & trade at ₹500 per order.',\n    ].join('\\n'),\n\n    source_2_title: 'INDstocks: ₹5 per order F&O brokerage offer, terms and conditions',\n    source_2_url: 'https://www.indmoney.com/page/fno-brokerage-tnc',\n    source_2_facts: [\n      'The offer gives ₹5 per order brokerage on F&O trades.',\n      'It applies only to new clients onboarded between 1 Aug 2025 and 31 Dec 2025 who completed KYC and account opening.',\n      'The company can withdraw, modify or cancel the offer at any time, without prior notice, and decides eligibility at its discretion.',\n      'When the offer no longer applies, standard brokerage under the applicable tariff sheet applies automatically to subsequent transactions.',\n      'Only brokerage is reduced; taxes, exchange charges, SEBI charges and DP charges still apply.',\n    ].join('\\n'),\n  }\n}];"
+      },
+      "id": "ba4125ff-0ca1-4201-84bd-096f6a2bb076",
+      "name": "Fee Facts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2512,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "jsonSchemaExample": "{\n  \"bullets\": [\n    { \"text\": \"F&O brokerage is ₹20 per executed order under the standard pricing.\", \"sources\": [1] },\n    { \"text\": \"A ₹5 per order F&O offer applied only to new clients onboarded between 1 Aug 2025 and 31 Dec 2025.\", \"sources\": [2] }\n  ]\n}"
+      },
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        3008,
+        416
+      ],
+      "id": "babbcaf6-0545-49e0-9ef8-7c00d6c82321",
+      "name": "Structured Output Parser3"
+    },
+    {
+      "parameters": {
+        "jsCode": "const cur = $input.first().json;\n\nconst esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst lines = s => esc(s).split('\\n').join('<br>');\nconst list = items => items.length ? '<ul>' + items.map(i => '<li>' + esc(i) + '</li>').join('') + '</ul>' : '';\n\nconst header = cur.revision > 0\n  ? '<p><b>Revision ' + cur.revision + ' of 2</b>: rewritten based on your comments. Pieces you approved are unchanged.</p><hr>'\n  : '';\n\nconst pulseStatus = cur.pulse_ok\n  ? '✅ Passed automatic checks (' + cur.word_count + ' words).'\n  : '⚠️ Failed automatic checks (' + cur.word_count + ' words):';\nconst expStatus = cur.explainer_ok\n  ? '✅ Passed automatic checks (every number found in its cited source, no advice wording).'\n  : '⚠️ Failed automatic checks:';\n\nconst html =\n  header +\n  '<h3>1. Weekly pulse</h3>' +\n  '<p>' + pulseStatus + '</p>' +\n  list(cur.pulse_problems || []) +\n  '<p>' + lines(cur.weekly_pulse) + '</p>' +\n  '<hr>' +\n  '<h3>2. Fee explainer</h3>' +\n  '<p>' + expStatus + '</p>' +\n  list(cur.explainer_problems || []) +\n  ((cur.explainer_notes || []).length ? '<p>Notes:</p>' + list(cur.explainer_notes) : '') +\n  '<p>' + lines(cur.fee_explainer) + '</p>' +\n  '<hr>';\n\nreturn [{ json: { approval_html: html } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3648,
+        48
+      ],
+      "id": "bae4c995-8481-44ac-afb7-f3c54d879ffa",
+      "name": "Code: Approval Page"
+    },
+    {
+      "parameters": {
+        "formFields": {
+          "values": [
+            {
+              "fieldType": "html",
+              "elementName": "Content",
+              "html": "{{ $json.approval_html }}"
+            },
+            {
+              "fieldLabel": "Pulse decision",
+              "fieldType": "dropdown",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "Approve"
+                  },
+                  {
+                    "option": "Reject"
+                  }
+                ]
+              },
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Pulse comments",
+              "fieldType": "textarea"
+            },
+            {
+              "fieldLabel": "Fee explainer decision",
+              "fieldType": "dropdown",
+              "fieldOptions": {
+                "values": [
+                  {
+                    "option": "Approve"
+                  },
+                  {
+                    "option": "Reject"
+                  }
+                ]
+              },
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Fee explainer comments",
+              "fieldType": "textarea"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.form",
+      "typeVersion": 2.6,
+      "position": [
+        3872,
+        48
+      ],
+      "id": "16dc219f-3b2a-45e4-9b3e-9fb6bbf78619",
+      "name": "Form: Approval"
+    },
+    {
+      "parameters": {
+        "jsCode": "const f = $input.first().json;\n// The version shown on this approval page ($runIndex = which round this is)\nconst cur = $('Code: Current Version').first(0, $runIndex).json;\n\nconst get = label => {\n  const key = Object.keys(f).find(k => k.trim().toLowerCase() === label.toLowerCase());\n  return key ? String(f[key] ?? '').trim() : '';\n};\n\nconst pulseApproved = get('Pulse decision') === 'Approve';\nconst explainerApproved = get('Fee explainer decision') === 'Approve';\n\nreturn [{\n  json: {\n    ...cur,\n    pulse_approved: pulseApproved,\n    explainer_approved: explainerApproved,\n    both_approved: pulseApproved && explainerApproved,\n    pulse_comments: get('Pulse comments'),\n    explainer_comments: get('Fee explainer comments'),\n    decided_at: new Date().toISOString(),\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4096,
+        48
+      ],
+      "id": "8f3d200e-87c2-464b-ba49-cb054b70c5c0",
+      "name": "Code: Decision"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "271afbcf-7228-4627-a454-86c8dd339030",
+              "leftValue": "={{ $json.both_approved }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        4320,
+        48
+      ],
+      "id": "4a7bca71-2781-42d6-bf3b-0a7848976a8a",
+      "name": "If: Both approved?"
+    },
+    {
+      "parameters": {
+        "jsCode": "const DOC_URL = 'https://docs.google.com/document/d/1ZuCTDl3B0TDREInjK4mXD0cYsZcVNp6Oh4iceos9s0U/edit?tab=t.0';\n\nconst cur = $input.first().json;   // approved version + decision, from Code: Decision via IF\n\n// Date and time in Indian time, so every draft has a unique subject\nconst now = new Date();\nconst tz = { timeZone: 'Asia/Kolkata' };\nconst dateISO = now.toLocaleDateString('en-CA', tz);   // e.g. 2026-12-09\nconst dateLabel = now.toLocaleDateString('en-GB', { ...tz, day: 'numeric', month: 'short', year: 'numeric' });\nconst timeLabel = now.toLocaleTimeString('en-GB', { ...tz, hour: '2-digit', minute: '2-digit' });\nconst periodEnd = new Date($('Code: Check').first().json.date_to)\n  .toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });\n\nconst bulletsText = cur.explanation_bullets.map(b => '• ' + b).join('\\n');\nconst linksText = cur.source_links.join('\\n');\n\nconst docEntry = [\n  '',\n  '────────────────────────',\n  'Weekly Pulse — ' + dateLabel + ', ' + timeLabel + ' IST',\n  'Date: ' + dateISO,\n  'Reviews up to: ' + periodEnd,\n  'Approved at: ' + timeLabel + ' IST' + (cur.revision > 0 ? ' (after ' + cur.revision + ' revision(s))' : ''),\n  'Top themes: ' + cur.top_themes.join(', '),\n  'Identified fee issue: ' + cur.identified_fee_issue,\n  '',\n  'WEEKLY PULSE',\n  cur.weekly_pulse,\n  '',\n  'FEE EXPLANATION',\n  bulletsText,\n  '',\n  'Source links:',\n  linksText,\n  'Last checked: ' + cur.last_checked,\n  '',\n].join('\\n');\n\nconst subject = 'Weekly Product Pulse + Customer Clarification — ' + dateLabel + ', ' + timeLabel + ' IST (reviews to ' + periodEnd + ')';\nconst body = [\n  'Hi team,',\n  '',\n  \"Here is this week's review pulse and a fee clarification. Both were reviewed and approved before this draft was created.\",\n  '',\n  cur.weekly_pulse,\n  '',\n  '----------',\n  '',\n  cur.fee_explainer,\n  '',\n  'Full log: ' + DOC_URL,\n].join('\\n');\n\nreturn [{\n  json: {\n    date: dateISO,\n    top_themes: cur.top_themes,\n    weekly_pulse: cur.weekly_pulse,\n    identified_fee_issue: cur.identified_fee_issue,\n    explanation_bullets: cur.explanation_bullets,\n    source_links: cur.source_links,\n    doc_entry: docEntry,\n    doc_url: DOC_URL,\n    email_subject: subject,\n    email_body: body,\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4544,
+        -96
+      ],
+      "id": "5951dd9e-9019-4d3a-8543-ebd7f22dd6fc",
+      "name": "Code: Prepare Output"
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentURL": "https://docs.google.com/document/d/1ZuCTDl3B0TDREInjK4mXD0cYsZcVNp6Oh4iceos9s0U/edit?usp=sharing",
+        "actionsUi": {
+          "actionFields": [
+            {
+              "action": "insert",
+              "text": "={{ $json.doc_entry }}"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.googleDocs",
+      "typeVersion": 2,
+      "position": [
+        4896,
+        -96
+      ],
+      "id": "4e5531cf-2842-4848-94f3-5ef3fd5fe61b",
+      "name": "Google Docs: Append Entry",
+      "credentials": {
+        "googleDocsOAuth2Api": {
+          "name": "Google Docs account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "draft",
+        "subject": "={{ $('Code: Prepare Output').first().json.email_subject }}",
+        "message": "={{ $('Code: Prepare Output').first().json.email_body }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        5232,
+        -96
+      ],
+      "id": "c56b705c-df54-4fe4-a4be-cbeb378fbd89",
+      "name": "Gmail: Create Draft",
+      "credentials": {
+        "gmailOAuth2": {
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const inp = $input.first().json;\n\n// Coming back from a rewrite: pass the revised version through\nif (inp.from_revision === true) {\n  return [{ json: { ...inp, from_revision: false } }];\n}\n\n// First pass: take the original pulse and explainer\nconst pulse = $('Code: Build Pulse').first().json;\nreturn [{\n  json: {\n    revision: 0,\n    weekly_pulse: pulse.weekly_pulse,\n    word_count: pulse.word_count,\n    pulse_ok: pulse.pulse_ok,\n    pulse_problems: [],\n    top_themes: pulse.top_themes,\n    fee_explainer: inp.fee_explainer,\n    identified_fee_issue: inp.identified_fee_issue,\n    explanation_bullets: inp.explanation_bullets,\n    source_links: inp.source_links,\n    last_checked: inp.last_checked,\n    explainer_ok: inp.explainer_ok,\n    explainer_problems: inp.explainer_problems || [],\n    explainer_notes: inp.explainer_notes || [],\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3424,
+        176
+      ],
+      "id": "b9d2dd8c-e9bb-43aa-8802-6fb48959d027",
+      "name": "Code: Current Version"
+    },
+    {
+      "parameters": {
+        "jsCode": "const cur = $input.first().json;\n\n// $runIndex = how many times this node already ran in this execution\nif ($runIndex >= 2) {\n  throw new Error(\n    'Rejected again after 2 rewrites. Nothing was saved or drafted. ' +\n    'Last comments: pulse: \"' + cur.pulse_comments + '\"; explainer: \"' + cur.explainer_comments + '\".'\n  );\n}\nreturn [{ json: cur }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4544,
+        208
+      ],
+      "id": "1c673fae-f988-495e-bc14-56e44f8d247b",
+      "name": "Code: Revision Check"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are revising a weekly product pulse and/or a fee explainer for INDmoney after a human reviewer rejected them. Change ONLY what the reviewer asks for; keep everything else as it is.\n\n=== PULSE ===\nStatus: {{ $json.pulse_approved ? 'APPROVED. Do not change it. Return \"\" for revised_pulse.' : 'REJECTED. Rewrite it.' }}\nReviewer comments: {{ $json.pulse_comments || '(none given: make it clearer and more concise)' }}\nCurrent pulse:\n{{ $json.weekly_pulse }}\n\nRules for the pulse:\n- Keep the same sections in the same order.\n- Keep every number exactly as written, including the trend and sample size in the key observation. Only reword the text around the numbers.\n- Keep quotes word for word.\n- At most 250 words, exactly 3 action ideas.\n\n=== FEE EXPLAINER ===\nStatus: {{ $json.explainer_approved ? 'APPROVED. Do not change it. Return [] for revised_bullets.' : 'REJECTED. Rewrite it.' }}\nReviewer comments: {{ $json.explainer_comments || '(none given: make it clearer and more concise)' }}\nCurrent bullets (the [n] at the end shows the source):\n{{ JSON.stringify($json.explanation_bullets) }}\n\nOfficial facts. These are the ONLY information allowed:\nSOURCE 1: {{ $('Fee Facts').first().json.source_1_title }}\n{{ $('Fee Facts').first().json.source_1_facts }}\n\nSOURCE 2: {{ $('Fee Facts').first().json.source_2_title }}\n{{ $('Fee Facts').first().json.source_2_facts }}\n\nRules for the explainer:\n- At most 6 bullets, one sentence each, at most 30 words each.\n- Every bullet fully supported by the facts; put its source(s) in \"sources\" ([1], [2] or [1, 2]); do not write [n] tags inside the text.\n- Copy numbers exactly. No advice, no recommendations, no opinions, no comparisons with other brokers.\n- For offers, state the eligibility dates exactly; do not say whether the offer is currently active.\n\nREMINDER: Return ONLY the JSON object.",
+        "hasOutputParser": true,
+        "needsFallback": true,
+        "batching": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [
+        4832,
+        208
+      ],
+      "id": "9ee78875-60bf-4f2a-9965-fc4e235aa768",
+      "name": "AI: Revise",
+      "retryOnFail": true,
+      "waitBetweenTries": 5000,
+      "maxTries": 2
+    },
+    {
+      "parameters": {
+        "jsonSchemaExample": "{\n  \"revised_pulse\": \"Weekly Product Pulse: ...\",\n  \"revised_bullets\": [\n    { \"text\": \"F&O brokerage is ₹20 per executed order under the standard pricing.\", \"sources\": [1] }\n  ]\n}"
+      },
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        5040,
+        704
+      ],
+      "id": "872c9653-4a84-4710-8ada-044eace90f71",
+      "name": "Structured Output Parser4"
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.5-flash-lite",
+        "options": {
+          "maxOutputTokens": 3000,
+          "temperature": 0.2
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        4736,
+        704
+      ],
+      "id": "798d37f3-97ab-4bc6-b695-4ae6cc8dd1b5",
+      "name": "Google Gemini Chat Model8",
+      "credentials": {
+        "googlePalmApi": {
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.1-flash-lite",
+        "options": {
+          "maxOutputTokens": 3000,
+          "temperature": 0.2
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        4880,
+        704
+      ],
+      "id": "106367df-4baf-43d8-9c6a-d2e2270b64ba",
+      "name": "Google Gemini Chat Model9",
+      "credentials": {
+        "googlePalmApi": {
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const prev = $('Code: Revision Check').first(0, $runIndex).json;\nconst ai = $input.first().json.output;\nif (!ai) throw new Error('AI: Revise returned plain text. Check its Structured Output Parser is connected.');\nconst facts = $('Fee Facts').first().json;\n\nconst clean = s => String(s || '').replace(/[\\u200B-\\u200D\\uFEFF]/g, '').replace(/[ \\t]+/g, ' ').trim();\nconst countWords = s => String(s || '').split(/\\s+/).filter(w => /[\\p{L}\\p{N}]/u.test(w)).length;\nconst numbersIn = s => (String(s || '').match(/\\d+(?:[.,]\\d+)*/g) || []).map(x => x.replace(/,/g, ''));\nconst adviceWords = /\\b(should|recommend|recommended|advise|advisable|better|best|cheaper|worth it|we suggest|you must)\\b/i;\n// Whole-number match: \"2\" must appear as its own number, not inside \"2025\"\nconst hasNumber = (text, n) => new RegExp('(?<![\\\\d.])' + n.replace(/\\./g, '\\\\.') + '(?!\\\\d|\\\\.\\\\d)').test(text || '');\n\nconst next = { ...prev, revision: (prev.revision || 0) + 1, from_revision: true };\n\n// --- Pulse: only if it was rejected ---\nif (!prev.pulse_approved) {\n  const text = String(ai.revised_pulse || '').trim();\n  const problems = [];\n  if (!text) problems.push('The rewrite is empty; showing the previous version.');\n  const oldNumbers = new Set(numbersIn(prev.weekly_pulse));\n  const newNumbers = new Set(numbersIn(text));\n  const added = [...newNumbers].filter(n => !oldNumbers.has(n));\n  if (added.length) problems.push('New or changed numbers not in the original: ' + added.join(', '));\n  const removed = [...oldNumbers].filter(n => !newNumbers.has(n));\n  if (removed.length) problems.push('Numbers removed from the original: ' + removed.join(', '));\n  const wc = countWords(text);\n  if (wc > 250) problems.push('Too long: ' + wc + ' words (limit 250).');\n  if (text) { next.weekly_pulse = text; next.word_count = wc; }\n  next.pulse_ok = problems.length === 0;\n  next.pulse_problems = problems;\n}\n\n// --- Explainer: only if it was rejected ---\nif (!prev.explainer_approved) {\n  const factText = {\n    1: clean(facts.source_1_facts).replace(/,/g, ''),\n    2: clean(facts.source_2_facts).replace(/,/g, ''),\n  };\n  function toSources(b) {\n    let raw = [];\n    if (Array.isArray(b.sources)) raw = b.sources;\n    else if (b.source !== undefined) raw = [b.source];\n    return [...new Set(raw.map(Number))].sort();\n  }\n  const bullets = (ai.revised_bullets || []).slice(0, 6).map(b => ({ text: clean(b.text), sources: toSources(b) }));\n  const problems = [];\n  const notes = [];\n  if (bullets.length === 0) problems.push('No bullets were written.');\n  bullets.forEach((b, i) => {\n    const label = 'Bullet ' + (i + 1);\n    if (b.sources.length === 0 || b.sources.some(s => s !== 1 && s !== 2)) problems.push(label + ': missing or invalid sources.');\n    numbersIn(b.text).forEach(n => {\n      if (!b.sources.some(s => hasNumber(factText[s], n))) problems.push(label + ': number \"' + n + '\" is not in its cited source(s).');\n    });\n    if (adviceWords.test(b.text)) problems.push(label + ': advice-like wording.');\n    const w = countWords(b.text);\n    if (w > 30) notes.push(label + ': ' + w + ' words (limit 30).');\n  });\n  const tag = b => '[' + b.sources.join(', ') + ']';\n  const checked = new Date(facts.checked_on).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });\n  if (bullets.length) {\n    next.explanation_bullets = bullets.map(b => b.text + ' ' + tag(b));\n    next.fee_explainer = [\n      'Fee explainer: ' + prev.identified_fee_issue,\n      '',\n      ...bullets.map(b => '• ' + b.text + ' ' + tag(b)),\n      '',\n      'Sources:',\n      '[1] ' + facts.source_1_title + ': ' + facts.source_1_url,\n      '[2] ' + facts.source_2_title + ': ' + facts.source_2_url,\n      '',\n      'Last checked: ' + checked,\n    ].join('\\n');\n  }\n  next.explainer_ok = problems.length === 0;\n  next.explainer_problems = problems;\n  next.explainer_notes = notes;\n}\n\nreturn [{ json: next }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5232,
+        320
+      ],
+      "id": "544a42f5-29b6-4527-9dab-a55848bef5eb",
+      "name": "Code: Apply Revision"
+    }
+  ],
+  "connections": {
+    "On form submission": {
+      "main": [
+        [
+          {
+            "node": "Extract from File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract from File": {
+      "main": [
+        [
+          {
+            "node": "Code: Prepare",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Prepare": {
+      "main": [
+        [
+          {
+            "node": "AI: Themes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI: Themes": {
+      "main": [
+        [
+          {
+            "node": "Code: Check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI: Themes",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model1": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI: Themes",
+            "type": "ai_languageModel",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Structured Output Parser": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "AI: Themes",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Check": {
+      "main": [
+        [
+          {
+            "node": "AI: Fee Issue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI: Fee Issue": {
+      "main": [
+        [
+          {
+            "node": "AI: Weekly Pulse",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model2": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI: Fee Issue",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model3": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI: Fee Issue",
+            "type": "ai_languageModel",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Structured Output Parser1": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "AI: Fee Issue",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI: Weekly Pulse": {
+      "main": [
+        [
+          {
+            "node": "Code: Build Pulse",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model4": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI: Weekly Pulse",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model5": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI: Weekly Pulse",
+            "type": "ai_languageModel",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Structured Output Parser2": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "AI: Weekly Pulse",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Build Pulse": {
+      "main": [
+        [
+          {
+            "node": "Fee Facts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI: Fee Explainer": {
+      "main": [
+        [
+          {
+            "node": "Code: Build Explainer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model6": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI: Fee Explainer",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model7": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI: Fee Explainer",
+            "type": "ai_languageModel",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Fee Facts": {
+      "main": [
+        [
+          {
+            "node": "AI: Fee Explainer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Structured Output Parser3": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "AI: Fee Explainer",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Build Explainer": {
+      "main": [
+        [
+          {
+            "node": "Code: Current Version",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Approval Page": {
+      "main": [
+        [
+          {
+            "node": "Form: Approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Form: Approval": {
+      "main": [
+        [
+          {
+            "node": "Code: Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Decision": {
+      "main": [
+        [
+          {
+            "node": "If: Both approved?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If: Both approved?": {
+      "main": [
+        [
+          {
+            "node": "Code: Prepare Output",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Revision Check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Prepare Output": {
+      "main": [
+        [
+          {
+            "node": "Google Docs: Append Entry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Docs: Append Entry": {
+      "main": [
+        [
+          {
+            "node": "Gmail: Create Draft",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Current Version": {
+      "main": [
+        [
+          {
+            "node": "Code: Approval Page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Revision Check": {
+      "main": [
+        [
+          {
+            "node": "AI: Revise",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Structured Output Parser4": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "AI: Revise",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model8": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI: Revise",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model9": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI: Revise",
+            "type": "ai_languageModel",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "AI: Revise": {
+      "main": [
+        [
+          {
+            "node": "Code: Apply Revision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Apply Revision": {
+      "main": [
+        [
+          {
+            "node": "Code: Current Version",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "nodeGroups": [],
+  "tags": [],
+  "pinData": {}
+}
